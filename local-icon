@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+#
+# Generate ONE colored MDI icon for Home Assistant notifications and print the
+# ready-to-paste jsDelivr icon_url. White/dark glyph chosen automatically by
+# background luminance. Use a color word from colors.conf, or a raw hex.
+#
+#   ./local-icon <mdi-name> <color>  [--push]
+#
+# Examples:
+#   ./local-icon palm-tree blue
+#   ./local-icon weather-pouring darkblue --push
+#   ./local-icon alert '#ff5722'
+#
+# Browse icon names at https://pictogrammers.com/library/mdi/
+#
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# ImageMagick 7 = `magick`, ImageMagick 6 = `convert`
+if command -v magick >/dev/null 2>&1; then IM=magick; else IM=convert; fi
+
+# shellcheck disable=SC1091
+[ -f ./repo.conf ] && source ./repo.conf
+REPO="${REPO:-YOUR_GITHUB_USER/ha-mdi-icons}"
+BRANCH="${BRANCH:-main}"
+
+ICON_DIR="./mdi-icons"
+SVG_BASE="https://raw.githubusercontent.com/Templarian/MaterialDesign-SVG/refs/heads/master/svg"
+GLYPH_LIGHT="ffffff"; GLYPH_DARK="212121"; LUMA_THRESHOLD="0.62"
+
+usage() { echo "Usage: ./local-icon <mdi-name> <color-word-or-hex> [--push]"; }
+
+push=0; args=()
+for a in "$@"; do
+  case "$a" in
+    -h|--help) usage; exit 0 ;;
+    --push)    push=1 ;;
+    *)         args+=("$a") ;;
+  esac
+done
+[ "${#args[@]}" -eq 2 ] || { usage; exit 1; }
+
+icon_name="$(printf '%s' "${args[0]}" | tr 'A-Z' 'a-z')"
+color_arg="$(printf '%s' "${args[1]}" | tr 'A-Z' 'a-z')"
+
+# resolve color: a name in colors.conf -> hex+word; else treat as raw hex
+hex=""; word=""
+if [ -f ./colors.conf ]; then
+  while read -r n h _; do
+    [[ -z "$n" || "$n" == \#* ]] && continue
+    if [ "$n" = "$color_arg" ]; then hex="${h#\#}"; word="$n"; break; fi
+  done < colors.conf
+fi
+if [ -z "$hex" ]; then
+  hex="${color_arg#\#}"; word="$hex"
+  [[ "$hex" =~ ^[0-9a-f]{6}$ ]] || { echo "error: '$color_arg' is not a known color word or 6-digit hex" >&2; exit 1; }
+fi
+
+# white or dark glyph based on luminance
+r=$((16#${hex:0:2})); g=$((16#${hex:2:2})); b=$((16#${hex:4:2}))
+glyph=$(awk -v r="$r" -v g="$g" -v b="$b" -v t="$LUMA_THRESHOLD" -v l="$GLYPH_LIGHT" -v d="$GLYPH_DARK" \
+  'BEGIN{ luma=(0.299*r+0.587*g+0.114*b)/255; print (luma>t)?d:l }')
+
+svg="$ICON_DIR/${icon_name}.svg"
+png="$ICON_DIR/${icon_name}-${word}.png"
+bg="$(mktemp -u /tmp/local_icon_bg.XXXXXX).png"
+mkdir -p "$ICON_DIR"
+
+if [ ! -f "$svg" ]; then
+  curl --fail --silent --show-error "$SVG_BASE/${icon_name}.svg" --output "$svg" \
+    || { echo "error: invalid icon name '${icon_name}'" >&2; rm -f "$svg"; exit 1; }
+fi
+
+rsvg-convert -w 68 -h 68 "$svg" -o "$png"
+$IM -size 128x128 xc:none -fill "#${hex}" -draw "circle 64,64 64,16" "$bg"
+$IM "$png" -fill "#${glyph}" -colorize 100% "$png"
+$IM "$bg" "$png" -gravity center -composite "$png"
+rm -f "$bg"
+echo "generated: $png  (bg #$hex, glyph #$glyph)"
+
+if [ "$push" -eq 1 ]; then
+  git add "$svg" "$png"
+  git commit -q -m "add ${icon_name}-${word}" || echo "(nothing to commit)"
+  git push -q && echo "pushed to ${REPO}@${BRANCH}"
+fi
+
+file="${icon_name}-${word}.png"
+echo
+echo "icon_url (jsDelivr CDN, recommended):"
+echo "  https://cdn.jsdelivr.net/gh/${REPO}@${BRANCH}/mdi-icons/${file}"
+echo "icon_url (GitHub raw, fallback):"
+echo "  https://raw.githubusercontent.com/${REPO}/${BRANCH}/mdi-icons/${file}"
+[ "${REPO}" = "YOUR_GITHUB_USER/ha-mdi-icons" ] && \
+  echo && echo "NOTE: set REPO in repo.conf to your real public repo before using these URLs."

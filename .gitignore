@@ -1,0 +1,3 @@
+*.svg
+!mdi-icons/*.svg
+.DS_Store
